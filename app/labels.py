@@ -24,6 +24,12 @@ explained it: "Peer Review, Needs Review" becomes "Needs Review".
 # nothing to a listing of documents.
 EMPTY_PATHS = {"Content, Document"}
 
+# Single paths dropped because the leaf, on its own, says nothing to a reader.
+# "Immediate" marks an order the document required to be carried out at once,
+# alongside a classification like "Top Secret". The meaning is real but it does
+# not survive the leaf: a reader sees "Immediate" and cannot tell what of.
+HIDDEN_PATHS = {"Content, Document, Immediate"}
+
 # Families that record how SJAC works rather than what a document says. The
 # export can leave these out, but it has to be told to, and a tag like "Low
 # Quality" or "Bad Import" reaching a public evidence archive is not the kind
@@ -39,12 +45,26 @@ class AmbiguousLabels(Exception):
     """Two label paths would be shown, and filtered, under one name."""
 
 
+# Bayanat writes a path with the ASCII comma; the Arabic titles use the Arabic
+# one, and some rows mix them.
+_SEPARATORS = (",", "\u060c")
+
+
 def _segments(title):
-    return [part.strip() for part in title.split(",") if part.strip()]
+    normalized = str(title or "")
+    for separator in _SEPARATORS[1:]:
+        normalized = normalized.replace(separator, _SEPARATORS[0])
+    return [part.strip() for part in normalized.split(",") if part.strip()]
 
 
-def display_titles(titles):
-    """Map each full label path to the name to show, or None to hide it."""
+def _qualifier_indexes(titles):
+    """Map each label path to the index of the segment that qualifies its leaf.
+
+    The value is None for a leaf that stands alone, and the path itself maps to
+    False when the tag is not shown at all. Keeping the choice as an index, not
+    as finished text, is what lets the same decision be rendered in Arabic from
+    the Arabic path: the two paths have the same shape, only not the same words.
+    """
     paths = {}
     for title in titles:
         if not title or not title.strip():
@@ -57,31 +77,69 @@ def display_titles(titles):
     for title, segments in paths.items():
         leaves.setdefault(segments[-1], []).append(title)
 
-    display = {}
+    chosen = {}
     for title, segments in paths.items():
-        if title in EMPTY_PATHS or segments[0] in INTERNAL_FAMILIES:
-            display[title] = None
+        if (
+            title in EMPTY_PATHS
+            or title in HIDDEN_PATHS
+            or segments[0] in INTERNAL_FAMILIES
+        ):
+            chosen[title] = False
             continue
-        leaf = segments[-1]
         if segments[0] in PARTY_FAMILIES and len(segments) > 1:
-            display[title] = f"{segments[0]}: {leaf}"
+            chosen[title] = 0
             continue
-        sharing = leaves[leaf]
+        sharing = leaves[segments[-1]]
         if len(sharing) == 1:
-            display[title] = leaf
+            chosen[title] = None
             continue
         # Shared leaf, so keep the segment that sets these paths apart.
         others = [paths[other] for other in sharing if other != title]
-        qualifier = next(
+        index = next(
             (
-                segment
-                for index, segment in enumerate(segments[:-1])
-                if any(index >= len(o) or o[index] != segment for o in others)
+                position
+                for position, segment in enumerate(segments[:-1])
+                if any(position >= len(o) or o[position] != segment for o in others)
             ),
-            segments[-2] if len(segments) > 1 else None,
+            len(segments) - 2 if len(segments) > 1 else None,
         )
-        display[title] = f"{qualifier}: {leaf}" if qualifier else leaf
+        chosen[title] = index
+    return chosen
+
+
+def _render(segments, qualifier):
+    if qualifier is None:
+        return segments[-1]
+    return f"{segments[qualifier]}: {segments[-1]}"
+
+
+def display_titles(titles):
+    """Map each full label path to the name to show, or None to hide it."""
+    display = {}
+    for title, qualifier in _qualifier_indexes(titles).items():
+        if qualifier is False:
+            display[title] = None
+            continue
+        display[title] = _render(_segments(title), qualifier)
     return display
+
+
+def display_titles_ar(arabic_paths):
+    """The same names again in Arabic, keyed by the English path.
+
+    `arabic_paths` maps an English label path to the Arabic one Bayanat holds in
+    `label.title_ar`. A path with no Arabic title, or one translated to a
+    different number of segments, maps to None: the English name is what the
+    page falls back to, and half a translated name would be worse than that.
+    """
+    names = {}
+    for title, qualifier in _qualifier_indexes(arabic_paths).items():
+        arabic = _segments(arabic_paths.get(title) or "")
+        if qualifier is False or not arabic or len(arabic) != len(_segments(title)):
+            names[title] = None
+            continue
+        names[title] = _render(arabic, qualifier)
+    return names
 
 
 def assert_unique(display):

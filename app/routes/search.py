@@ -2,7 +2,7 @@ import math
 from datetime import datetime
 from urllib.parse import urlencode
 
-from flask import Blueprint, make_response, render_template, request
+from flask import Blueprint, g, make_response, render_template, request
 
 from app import get_db
 from app.i18n import DEFAULT_LANG, SUPPORTED_LANGS
@@ -26,8 +26,8 @@ DATE_ASC_ORDER = f"{UNDATED_LAST}, d.document_date ASC, d.id ASC"
 ALLOWED_VIEWS = {"grid", "list"}
 
 
-def _location_root(alias):
-    return f"rtrim(substr({alias}.full_location, 1, instr({alias}.full_location || ',', ',') - 1))"
+def _location_root(alias, column="full_location"):
+    return f"rtrim(substr({alias}.{column}, 1, instr({alias}.{column} || ',', ',') - 1))"
 
 
 def _clean_list(values):
@@ -103,6 +103,24 @@ def _base_query(q=None, labels=None, locations=None, date_from=None, date_to=Non
     return joins, wheres, params, order
 
 
+# Column positions in documents_fts, which snippet() addresses by index.
+FTS_TITLE = 0
+FTS_TITLE_AR = 1
+FTS_SUMMARY = 3
+FTS_SUMMARY_AR = 4
+
+
+def _reading_arabic():
+    return getattr(g, "lang", DEFAULT_LANG) == "ar"
+
+
+def _snippet_columns():
+    """The title and summary columns to snippet, for the language being read."""
+    if _reading_arabic():
+        return FTS_TITLE_AR, FTS_SUMMARY_AR
+    return FTS_TITLE, FTS_SUMMARY
+
+
 def _get_results(db, q, labels, locations, date_from, date_to, sort, page):
     joins, wheres, params, order = _base_query(
         q=q,
@@ -125,10 +143,14 @@ def _get_results(db, q, labels, locations, date_from, date_to, sort, page):
 
     offset = (page - 1) * PER_PAGE
     if q:
-        select = """
+        # The snippet comes from the column the reader is reading. Taking it
+        # from the English columns on both sites is what made an Arabic search
+        # return a page of Arabic results titled and summarised in English.
+        title_column, summary_column = _snippet_columns()
+        select = f"""
             SELECT DISTINCT d.*,
-                snippet(documents_fts, 0, char(2), char(3), '...', 32) as snippet_title,
-                snippet(documents_fts, 3, '<mark>', '</mark>', '...', 48) as snippet_desc
+                snippet(documents_fts, {title_column}, char(2), char(3), '...', 32) as snippet_title,
+                snippet(documents_fts, {summary_column}, '<mark>', '</mark>', '...', 48) as snippet_desc
             FROM documents d
         """
     else:
@@ -159,7 +181,9 @@ def _get_facets(db, q, labels, locations, date_from, date_to):
     # Every tag in the filtered set, not a top slice: SJAC asked for the full
     # list, and 98 paths collapse to well under a hundred names.
     label_sql = f"""
-        SELECT dl.display_title AS title, COUNT(DISTINCT d.id) as count
+        SELECT dl.display_title AS title,
+               MAX(dl.display_title_ar) AS title_ar,
+               COUNT(DISTINCT d.id) as count
         FROM documents d {join_sql}
         JOIN document_labels dl ON dl.document_id = d.id
         {label_where}
@@ -173,8 +197,17 @@ def _get_facets(db, q, labels, locations, date_from, date_to):
             "dloc.full_location IS NOT NULL",
             f"dloc.location_type {comparison} ?",
         ]
+        # A named site is its own path, so its Arabic name is the row's own
+        # title_ar; a governorate is the first segment of the Arabic path.
+        arabic = (
+            _location_root("dloc", "full_location_ar")
+            if comparison == "="
+            else "dloc.title_ar"
+        )
         sql = f"""
-            SELECT {_location_root("dloc")} AS value, COUNT(DISTINCT d.id) as count
+            SELECT {_location_root("dloc")} AS value,
+                   MAX({arabic}) AS value_ar,
+                   COUNT(DISTINCT d.id) as count
             FROM documents d {join_sql}
             JOIN document_locations dloc ON dloc.document_id = d.id
             WHERE {" AND ".join(location_wheres)}
@@ -199,11 +232,23 @@ def _facet_options(facets):
             row["title"]: row["count"] for row in facets["labels"] if row["title"]
         },
     }
+    # A filter value is English in every language, because it is what the shared
+    # URLs carry. This is only what an Arabic page prints in its place.
+    names = {}
+    if _reading_arabic():
+        for row in facets["labels"]:
+            if row["title"] and row["title_ar"]:
+                names[row["title"]] = row["title_ar"]
     for key, singular in (("places", "place"), ("facilities", "facility")):
         options[f"all_{key}"] = [row["value"] for row in facets[key] if row["value"]]
         options[f"{singular}_counts"] = {
             row["value"]: row["count"] for row in facets[key] if row["value"]
         }
+        if _reading_arabic():
+            for row in facets[key]:
+                if row["value"] and (row["value_ar"] or "").strip():
+                    names[row["value"]] = row["value_ar"].strip()
+    options["facet_names"] = names
     # The mobile drawer keeps one combined list, filtered by its own search box.
     options["all_locations"] = options["all_places"] + options["all_facilities"]
     options["location_counts"] = {
@@ -333,7 +378,11 @@ def _active_filters(
     date_to,
     min_year,
     max_year,
+    names=None,
 ):
+    # The chip reads in the language of the page; the URL behind it does not
+    # change, so a filtered search can be shared between the two sites.
+    names = names or {}
     active = []
 
     for selected_label in labels:
@@ -341,7 +390,7 @@ def _active_filters(
         remove_labels.remove(selected_label)
         active.append(
             {
-                "label": selected_label,
+                "label": names.get(selected_label, selected_label),
                 "remove_url": _build_search_url(
                     q=q,
                     labels=remove_labels,
@@ -359,7 +408,7 @@ def _active_filters(
         remove_locations.remove(selected_location)
         active.append(
             {
-                "label": selected_location,
+                "label": names.get(selected_location, selected_location),
                 "remove_url": _build_search_url(
                     q=q,
                     labels=labels,
@@ -430,17 +479,22 @@ def _get_document_labels(db, doc_ids):
         return {}
     placeholders = ",".join("?" * len(doc_ids))
     rows = db.execute(
-        f"""SELECT document_id, display_title AS title, title AS path, verified
+        f"""SELECT document_id, display_title AS title, display_title_ar,
+                   title AS path, verified
             FROM document_labels
             WHERE document_id IN ({placeholders})
               AND display_title IS NOT NULL
             ORDER BY verified DESC, display_title""",
         doc_ids,
     ).fetchall()
+    arabic = _reading_arabic()
     labels = {}
     for row in rows:
+        shown = row["title"]
+        if arabic and row["display_title_ar"]:
+            shown = row["display_title_ar"]
         labels.setdefault(row["document_id"], []).append(
-            {"title": row["title"], "path": row["path"], "verified": row["verified"]}
+            {"title": shown, "path": row["path"], "verified": row["verified"]}
         )
     # Cards show the first few, so which few they are is decided here, not by
     # whichever tag happened to sort first.
@@ -593,6 +647,7 @@ def search():
         date_to=date_to,
         min_year=timeline_min_year,
         max_year=timeline_max_year,
+        names=_facet_options(facets)["facet_names"],
     )
     clear_url = _build_search_url(
         q=q,

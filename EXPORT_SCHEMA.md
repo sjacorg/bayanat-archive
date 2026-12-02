@@ -49,6 +49,7 @@ Each element in the `documents.json` array:
   "geo_locations": [],
   "events": [],
   "media": [],
+  "translation": null,
   "related_bulletins": [],
   "related_actors": [],
   "related_incidents": []
@@ -83,6 +84,12 @@ Each element in the `documents.json` array:
 
 `verified_labels` omits the `verified` field (they are all verified by definition).
 
+`title` is the whole label path, comma separated, and `title_ar` is the same
+path in Arabic (`label.title_ar` in Bayanat). The archive shortens the path to
+a name for cards and filters, and does it twice, once per language, from the
+same decision; a label with no Arabic title, or one translated to a different
+number of segments, keeps its English name on the Arabic site.
+
 ### sources
 
 ```json
@@ -103,11 +110,18 @@ Each element in the `documents.json` array:
   "lng": 36.2765,
   "location_type": "City",
   "country": "Syria",
-  "full_location": "Syria > Damascus Governorate > Damascus"
+  "full_location": "Rural Damascus, Duma, Duma, Adra",
+  "full_location_ar": "ريف دمشق, دوما, دوما, عدرا"
 }
 ```
 
 `lat`/`lng` are null if the location has no coordinates.
+
+`full_location` is the administrative path, root first, comma separated.
+Bayanat stores it in English only, so `full_location_ar` is built from the
+location's parent chain at export time; a level with no Arabic title keeps its
+English one. The archive groups its place filter on the first segment of the
+path, and needs the Arabic first segment to name that group on the Arabic site.
 
 ### geo_locations
 
@@ -160,6 +174,23 @@ Pin-dropped coordinates (distinct from structured locations above).
 `extraction` is only present if OCR has been processed for this media item. The `filename` corresponds to a file in the `media/` directory.
 
 Common `type` values: `image/jpeg`, `image/png`, `application/pdf`.
+
+### translation
+
+```json
+{
+  "filename": "20261125-120000-50006668.pdf",
+  "type": "application/pdf",
+  "machine": true
+}
+```
+
+`null` when the bulletin carries no English translation. The translation is a
+file attached to the bulletin in Bayanat, titled `Translation EN` for one SJAC
+supplied and `Translation EN (machine)` for a machine translated one. It is not
+a page of the document, so it never appears in `media`, and `machine` is what
+decides whether the archive shows the machine translation disclaimer. Where a
+bulletin carries both, the reviewed one wins.
 
 ### related_bulletins
 

@@ -18,6 +18,16 @@ CREATE TABLE IF NOT EXISTS documents (
     document_date_source TEXT,
     ocr_text TEXT,
     translation TEXT,
+    -- The reference number shown on the document page, held as text so the
+    -- search index can carry it: researchers cite a document by its reference
+    -- and then type that reference into the search box.
+    ref TEXT,
+    -- The attached English translation, if the bulletin carries one: the file
+    -- in static/media, its type, and whether it was machine translated, which
+    -- is what decides the disclaimer. See app.commands.
+    translation_file TEXT,
+    translation_type TEXT,
+    translation_machine INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -30,8 +40,11 @@ CREATE TABLE IF NOT EXISTS document_labels (
     title TEXT NOT NULL,
     title_ar TEXT,
     -- The name shown and filtered on: see app.labels.display_titles. NULL for a
-    -- tag that says nothing once its path is dropped.
+    -- tag that says nothing once its path is dropped. display_title stays the
+    -- filter value in every language, because it is what the shared URLs carry;
+    -- display_title_ar is only what an Arabic page prints in its place.
     display_title TEXT,
+    display_title_ar TEXT,
     verified INTEGER NOT NULL DEFAULT 0
 );
 
@@ -48,7 +61,11 @@ CREATE TABLE IF NOT EXISTS document_locations (
     lng REAL,
     location_type TEXT,
     country TEXT,
-    full_location TEXT
+    full_location TEXT,
+    -- The same administrative path in Arabic, read off the parent chain by the
+    -- exporter, since Bayanat stores only the English one on the row. The place
+    -- facet groups on the first segment, so it needs the Arabic first segment.
+    full_location_ar TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_document_locations_doc ON document_locations(document_id);
@@ -159,16 +176,17 @@ CREATE VIRTUAL TABLE documents_fts USING fts5(
     public_description_ar,
     ocr_text,
     translation,
+    ref,
     content='documents',
     content_rowid='id',
     tokenize='unicode61'
 );
 
 INSERT INTO documents_fts(rowid, title, title_ar, description, public_description,
-                          public_description_ar, ocr_text, translation)
+                          public_description_ar, ocr_text, translation, ref)
 SELECT id, COALESCE(title, ''), COALESCE(title_ar, ''), COALESCE(description, ''),
        COALESCE(public_description, ''), COALESCE(public_description_ar, ''),
-       COALESCE(ocr_text, ''), COALESCE(translation, '')
+       COALESCE(ocr_text, ''), COALESCE(translation, ''), COALESCE(ref, CAST(id AS TEXT))
 FROM documents;
 """
 
@@ -183,14 +201,30 @@ def init_db(db_path):
     if "thumbnail" not in {row[1] for row in conn.execute("PRAGMA table_info(media)")}:
         conn.execute("ALTER TABLE media ADD COLUMN thumbnail TEXT")
     document_columns = {row[1] for row in conn.execute("PRAGMA table_info(documents)")}
-    for column in ("document_date", "document_date_source"):
+    for column in (
+        "document_date",
+        "document_date_source",
+        "translation_file",
+        "translation_type",
+        "ref",
+    ):
         if column not in document_columns:
             conn.execute(f"ALTER TABLE documents ADD COLUMN {column} TEXT")
+    if "translation_machine" not in document_columns:
+        conn.execute(
+            "ALTER TABLE documents ADD COLUMN translation_machine INTEGER NOT NULL DEFAULT 0"
+        )
     label_columns = {
         row[1] for row in conn.execute("PRAGMA table_info(document_labels)")
     }
-    if "display_title" not in label_columns:
-        conn.execute("ALTER TABLE document_labels ADD COLUMN display_title TEXT")
+    for column in ("display_title", "display_title_ar"):
+        if column not in label_columns:
+            conn.execute(f"ALTER TABLE document_labels ADD COLUMN {column} TEXT")
+    location_columns = {
+        row[1] for row in conn.execute("PRAGMA table_info(document_locations)")
+    }
+    if "full_location_ar" not in location_columns:
+        conn.execute("ALTER TABLE document_locations ADD COLUMN full_location_ar TEXT")
     # After the column exists either way, so the script above can run against an
     # archive.db built before it was added.
     conn.execute(

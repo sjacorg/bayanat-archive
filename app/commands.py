@@ -9,7 +9,12 @@ from flask.cli import with_appcontext
 from slugify import slugify
 
 from app.database import build_fts, init_db
-from app.labels import AmbiguousLabels, assert_unique, display_titles
+from app.labels import (
+    AmbiguousLabels,
+    assert_unique,
+    display_titles,
+    display_titles_ar,
+)
 from app.watermark import load_watermark, watermark_file
 
 # Child tables keyed by document_id, cleared before re-inserting a document in append mode.
@@ -131,6 +136,17 @@ def import_archive(export_dir, append):
     except AmbiguousLabels as clash:
         raise click.ClickException(str(clash)) from clash
 
+    # Arabic names are a second rendering of the same decisions, so they are
+    # resolved from the same full set of paths rather than per document.
+    label_display_ar = display_titles_ar(
+        {
+            (label["title"] or "").strip(): label.get("title_ar")
+            for doc in documents
+            for key in ("labels", "verified_labels")
+            for label in doc.get(key, [])
+        }
+    )
+
     for doc in documents:
         doc_id = doc["id"]
 
@@ -153,15 +169,18 @@ def import_archive(export_dir, append):
                     translation_parts.append(ext["text"])
 
         ocr_text = "\n".join(ocr_parts) if ocr_parts else None
-        translation = "\n".join(translation_parts) if translation_parts else None
+        translation_text = "\n".join(translation_parts) if translation_parts else None
+
+        translation = doc.get("translation") or {}
 
         conn.execute(
             """INSERT INTO documents
                (id, title, title_ar, slug, description, public_description,
                 public_description_ar, source_link,
                 publish_date, documentation_date, document_date,
-                document_date_source, ocr_text, translation)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                document_date_source, ocr_text, translation,
+                translation_file, translation_type, translation_machine, ref)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 doc_id,
                 title,
@@ -175,7 +194,11 @@ def import_archive(export_dir, append):
                 doc.get("documentation_date"),
                 *document_date(doc),
                 ocr_text,
-                translation,
+                translation_text,
+                translation.get("filename"),
+                translation.get("type"),
+                1 if translation.get("machine") else 0,
+                str(doc_id),
             ),
         )
 
@@ -183,28 +206,32 @@ def import_archive(export_dir, append):
         for label in doc.get("labels", []):
             conn.execute(
                 """INSERT INTO document_labels
-                   (document_id, label_id, title, title_ar, display_title, verified)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                   (document_id, label_id, title, title_ar, display_title,
+                    display_title_ar, verified)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (
                     doc_id,
                     label["id"],
                     label["title"],
                     label.get("title_ar"),
                     label_display.get((label["title"] or "").strip()),
+                    label_display_ar.get((label["title"] or "").strip()),
                     0,
                 ),
             )
         for label in doc.get("verified_labels", []):
             conn.execute(
                 """INSERT INTO document_labels
-                   (document_id, label_id, title, title_ar, display_title, verified)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                   (document_id, label_id, title, title_ar, display_title,
+                    display_title_ar, verified)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (
                     doc_id,
                     label["id"],
                     label["title"],
                     label.get("title_ar"),
                     label_display.get((label["title"] or "").strip()),
+                    label_display_ar.get((label["title"] or "").strip()),
                     1,
                 ),
             )
@@ -214,8 +241,8 @@ def import_archive(export_dir, append):
             conn.execute(
                 """INSERT INTO document_locations
                    (document_id, location_id, title, title_ar, lat, lng,
-                    location_type, country, full_location)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    location_type, country, full_location, full_location_ar)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     doc_id,
                     loc["id"],
@@ -226,6 +253,7 @@ def import_archive(export_dir, append):
                     loc.get("location_type"),
                     loc.get("country"),
                     loc.get("full_location"),
+                    loc.get("full_location_ar"),
                 ),
             )
 
@@ -324,6 +352,24 @@ def import_archive(export_dir, append):
                         "UPDATE media SET thumbnail = ? WHERE id = ?",
                         (thumbnail, media_row.lastrowid),
                     )
+
+        # The translation is published like any other page, so it carries the
+        # watermark too. It is not part of the page sequence, so it has no
+        # media row and no thumbnail.
+        if translation.get("filename"):
+            src_file = os.path.join(media_src, translation["filename"])
+            dest_file = os.path.join(media_dest, translation["filename"])
+            if os.path.exists(dest_file):
+                pass
+            elif os.path.exists(src_file):
+                if mark is None or not watermark_file(src_file, dest_file, mark):
+                    shutil.copy2(src_file, dest_file)
+                media_count += 1
+            else:
+                click.echo(f"  Warning: translation file not found: {translation['filename']}")
+                conn.execute(
+                    "UPDATE documents SET translation_file = NULL WHERE id = ?", (doc_id,)
+                )
 
         # Relations
         for rel in doc.get("related_bulletins", []):

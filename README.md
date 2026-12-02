@@ -25,18 +25,21 @@ Export from Bayanat, then import:
 
 ```bash
 # In your Bayanat installation:
-flask export public --label "public-archive" --output ./export/ \
-  --exclude-label "Meta, Published" \
-  --exclude-label "Priority, High"
+flask export public --label "Meta, Published" --output ./export/ \
+  --exclude-label "Project-Name" \
+  --exclude-label "Project-Document"
 
 # In this repo:
 uv run flask import-archive /path/to/export/
 ```
 
-`--exclude-label` leaves a label out of the export, matching the full path
-exactly, so it needs one flag per label. Use it for anything recording how the
-team works rather than what a document says: review states, priorities, project
-and funder tags.
+`--label` is the label that marks a bulletin as published, which on SJAC's
+install is `Meta, Published`. Project and funder tags name the grant a
+document was worked under rather than the document itself, and they sit under
+no internal family, so they need excluding by name every time. The optional
+`--exclude-label` leaves a label out of the exported tags, matching the full
+path exactly, so it needs one flag per label. Use it for anything recording how the team works rather than what a
+document says: review states, priorities, project and funder tags.
 
 The archive refuses to show a label under `Meta`, `Priority`, `Peer Review` or
 `Workflow` even if one reaches it (`app/labels.py`), because a tag like "Low
@@ -51,10 +54,16 @@ while the issue dates run 2011 to 2019. The import stores whichever it used in
 `document_date_source`, and the archive labels the date "Issued" or "Recorded"
 so a filing date is never shown as the document's own.
 
-A result card shows the first two tags and counts the rest, ordered one per
-family (`app/labels.py`), so the two are a violation and a document kind rather
-than whichever sorted first alphabetically. The whole list is on the document
-page.
+A result card shows one tag and counts the rest, picked by family
+(`app/labels.py`) so it is the document's kind or the violation rather than
+whichever sorted first alphabetically. The whole list is on the document page.
+
+An English translation attached to the bulletin in Bayanat arrives as the
+document's `translation` field, not as a page, and the document page shows it
+above the scans. The media title carries the provenance: "Translation EN" for
+one SJAC supplied, "Translation EN (machine)" for a machine translated one,
+which is what puts the machine translation disclaimer on that document and only
+that one.
 
 The import is destructive: it rebuilds `data/archive.db` and copies media into `app/static/media/`. See `EXPORT_SCHEMA.md` for the JSON contract.
 
@@ -73,6 +82,9 @@ app/
   __init__.py              # Flask factory, SQLite (WAL), blueprint wiring
   database.py              # Schema DDL + init/build_fts helpers
   commands.py              # `flask import-archive` CLI
+  labels.py                # Tag display names, internal families, card ordering
+  i18n.py                  # English and Arabic strings
+  watermark.py             # SJAC mark burned into published copies
   routes/
     pages.py               # /about, /feedback, /components, /health, /robots.txt, /sitemap.xml
     search.py              # / (home) + /search (FTS5, facets, pagination)

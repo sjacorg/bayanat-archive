@@ -152,6 +152,13 @@ TRANSLATIONS = {
         "document.back_to_search": "Back to Search",
         "document.overview": "Overview",
         "document.pages": "Pages",
+        "document.translation": "English translation",
+        "document.translation_short": "English",
+        "document.translation_machine_notice": (
+            "This document was machine translated and not reviewed by SJAC. SJAC does not"
+            " guarantee the accuracy or completeness of this document."
+        ),
+        "document.open_translation": "Open the translation",
         "document.record": "Record",
         "document.reference": "Reference",
         "document.published": "Published",
@@ -383,6 +390,13 @@ TRANSLATIONS = {
         "document.back_to_search": "العودة إلى البحث",
         "document.overview": "نظرة عامة",
         "document.pages": "الصفحات",
+        "document.translation": "الترجمة الإنجليزية",
+        "document.translation_short": "إنجليزي",
+        "document.translation_machine_notice": (
+            "تمت ترجمة هذه الوثيقة آلياً ولم يراجعها المركز السوري للعدالة والمساءلة،"
+            " والمركز لا يضمن دقة أو اكتمال هذه الوثيقة."
+        ),
+        "document.open_translation": "فتح الترجمة",
         "document.record": "السجل",
         "document.reference": "المرجع",
         "document.published": "منشور",

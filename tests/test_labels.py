@@ -53,6 +53,20 @@ def test_internal_process_labels_never_reach_the_public_filter():
     assert names["Content, Document, Security Report"] == "Security Report"
 
 
+def test_a_label_is_hidden_when_its_leaf_cannot_carry_the_meaning():
+    # "Immediate" says the order was to be executed at once, which a reader
+    # cannot recover from the leaf alone, so the tag is dropped rather than
+    # shown as a word nobody can interpret.
+    names = display_titles(
+        [
+            "Content, Document, Immediate",
+            "Content, Document, Security Report",
+        ]
+    )
+    assert names["Content, Document, Immediate"] is None
+    assert names["Content, Document, Security Report"] == "Security Report"
+
+
 def test_a_party_is_named_even_when_its_leaf_collides_with_nothing():
     # The leaf alone is unique here, so a collision rule would leave both bare
     # and a reader could not tell who did what to whom.

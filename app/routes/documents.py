@@ -7,10 +7,14 @@ from app import get_db
 bp = Blueprint("documents", __name__)
 
 
+def _reading_arabic():
+    return getattr(g, "lang", "en") == "ar"
+
+
 def _get_document_labels(db, document_id):
     rows = db.execute(
         """
-        SELECT DISTINCT display_title AS title
+        SELECT DISTINCT display_title AS title, display_title_ar
         FROM document_labels
         WHERE document_id = ?
           AND display_title IS NOT NULL
@@ -19,13 +23,21 @@ def _get_document_labels(db, document_id):
         """,
         [document_id],
     ).fetchall()
-    return [row["title"] for row in rows]
+    arabic = _reading_arabic()
+    return [
+        row["display_title_ar"] if arabic and row["display_title_ar"] else row["title"]
+        for row in rows
+    ]
 
 
 def _get_document_locations(db, document_id):
+    # The Arabic path is the same path, so it is read instead of the English one
+    # rather than beside it; a row without one keeps the English path.
+    column = "full_location_ar" if _reading_arabic() else "full_location"
     rows = db.execute(
-        """
-        SELECT DISTINCT full_location
+        f"""
+        SELECT DISTINCT coalesce(nullif(trim({column}), ''), full_location)
+               AS full_location
         FROM document_locations
         WHERE document_id = ?
           AND full_location IS NOT NULL
